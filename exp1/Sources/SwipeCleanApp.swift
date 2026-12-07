@@ -16,6 +16,8 @@ struct RootView: View {
                 .tabItem { Label("Read", systemImage: "photo.on.rectangle") }
             TrashTestView()
                 .tabItem { Label("Trash test", systemImage: "trash") }
+            SwipeTestView()
+                .tabItem { Label("Swipe test", systemImage: "hand.draw") }
         }
     }
 }

@@ -10,6 +10,12 @@ enum TrashService {
 
     /// Returns number of assets trashed. Throws the PhotoKit error (e.g. user tapped Don't Allow).
     static func trashTestItems() async throws -> Int {
+        try await trashTestItems(markedIDs: Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []))
+    }
+
+    /// Trashes only markedIDs ∩ (assets in album "SwipeClean-Test") ∩ (recorded IDs).
+    static func trashTestItems(markedIDs: Set<String>) async throws -> Int {
+        if markedIDs.isEmpty { return 0 }
         // (c) recorded IDs
         let recorded = Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
         if recorded.isEmpty { return 0 }
@@ -24,7 +30,7 @@ enum TrashService {
         let inAlbum = PHAsset.fetchAssets(in: album, options: nil)
         var toTrash: [PHAsset] = []
         inAlbum.enumerateObjects { asset, _, _ in
-            if recorded.contains(asset.localIdentifier) { toTrash.append(asset) }
+            if recorded.contains(asset.localIdentifier) && markedIDs.contains(asset.localIdentifier) { toTrash.append(asset) }
         }
         if toTrash.isEmpty { return 0 }
 
