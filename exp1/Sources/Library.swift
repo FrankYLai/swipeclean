@@ -63,6 +63,14 @@ enum SmartAlbum: String, CaseIterable, Hashable {
         }
     }
 
+    /// Albums without a public PHAssetCollectionSubtype are matched by an asset media-subtype predicate.
+    var mediaSubtype: PHAssetMediaSubtype? {
+        self == .screenRecordings ? .videoScreenRecording : nil
+    }
+
+    /// True when this album exists on this OS version.
+    var isAvailable: Bool { subtype != nil || mediaSubtype != nil }
+
     /// nil when the subtype does not exist on this OS version.
     var subtype: PHAssetCollectionSubtype? {
         switch self {
@@ -78,9 +86,7 @@ enum SmartAlbum: String, CaseIterable, Hashable {
         case .longExposure: return .smartAlbumLongExposures
         case .animated: return .smartAlbumAnimated
         case .cinematic: return .smartAlbumCinematic
-        case .screenRecordings:
-            if #available(iOS 18.0, *) { return .smartAlbumScreenRecordings }
-            return nil
+        case .screenRecordings: return nil   // no public subtype; matched via mediaSubtypes instead
         case .raw:
             if #available(iOS 18.0, *) { return .smartAlbumRAW }
             return nil
@@ -233,6 +239,10 @@ enum Library {
         case .all:
             return PHAsset.fetchAssets(with: options(media: media))
         case .smart(let album):
+            if let ms = album.mediaSubtype {
+                let pred = NSPredicate(format: "(mediaSubtypes & %d) != 0", ms.rawValue)
+                return PHAsset.fetchAssets(with: options(media: media, extra: pred))
+            }
             if let sub = album.subtype,
                let coll = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: sub, options: nil).firstObject {
                 return PHAsset.fetchAssets(in: coll, options: options(media: media))

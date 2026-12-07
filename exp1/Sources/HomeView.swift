@@ -11,7 +11,7 @@ final class HomeModel: ObservableObject {
     @Published var oldestYear: Int?
     private var generation = 0
 
-    static let smartAlbums: [SmartAlbum] = SmartAlbum.allCases.filter { $0.subtype != nil }
+    static let smartAlbums: [SmartAlbum] = SmartAlbum.allCases.filter { $0.isAvailable }
     static let allCards: [ReviewCategory] =
         [.month, .random, .recents, .all] + smartAlbums.map { .smart($0) }
 
