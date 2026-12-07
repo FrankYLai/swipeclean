@@ -13,7 +13,7 @@ jobs:
       run:
         working-directory: exp1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Safety guard: until a dedicated trash service exists, no Swift code may
       # touch PhotoKit change requests at all (the only allowed delete API later
@@ -45,7 +45,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SwipeClean.app Payload/
           zip -qry SwipeClean-unsigned.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SwipeClean-unsigned-ipa
           path: exp1/SwipeClean-unsigned.ipa
