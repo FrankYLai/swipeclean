@@ -9,7 +9,9 @@ final class HomeModel: ObservableObject {
     @Published var infos: [ReviewCategory: CardInfo] = [:]
     @Published var loaded = false
     @Published var oldestYear: Int?
+    @Published var detected = DetectedSnapshot.empty
     private var generation = 0
+    private var detectedGeneration = 0
 
     static let smartAlbums: [SmartAlbum] = SmartAlbum.allCases.filter { $0.isAvailable }
     static let allCards: [ReviewCategory] =
@@ -40,6 +42,20 @@ final class HomeModel: ObservableObject {
                 guard gen == self.generation else { return }
                 self.infos = result
                 self.loaded = true
+            }
+        }
+    }
+
+    func refreshDetected(media: MediaFilter) {
+        guard hasFullAccess else { return }
+        detectedGeneration += 1
+        let gen = detectedGeneration
+        Task.detached(priority: .userInitiated) {
+            let entries = await ScanIndex.shared.snapshotEntries()
+            let snap = Detected.compute(media: media, entries: entries)
+            await MainActor.run {
+                guard gen == self.detectedGeneration else { return }
+                self.detected = snap
             }
         }
     }
@@ -115,8 +131,10 @@ private struct HomeCardView: View {
     let tint: Color
     let info: CardInfo?   // nil = loading
     var placeholder = false
+    var countOverride: String?
 
     private var countText: String {
+        if let countOverride { return countOverride }
         guard let n = info?.count else { return "000 items" }
         return "\(n) \(n == 1 ? "item" : "items")"
     }
@@ -175,6 +193,8 @@ private struct ShimmerIf: ViewModifier {
 // MARK: - Home
 struct HomeView: View {
     @StateObject private var model = HomeModel()
+    @ObservedObject private var scan = ScanController.shared
+    @State private var showLabels = false
     @AppStorage("mediaFilter") private var mediaRaw: String = MediaFilter.photos.rawValue
     @Environment(\.scenePhase) private var scenePhase
 
@@ -236,12 +256,20 @@ struct HomeView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshStatus(); onAccessReady() }
+            else if phase == .background { scan.suspendForBackground() }
         }
+        .onChange(of: scan.revision) { _, _ in model.refreshDetected(media: media) }
         .onChange(of: model.status) { _, _ in onAccessReady() }
         .onChange(of: mediaRaw) { _, _ in refreshCounts() }
         .onChange(of: month) { _, _ in refreshCounts() }
         .onChange(of: year) { _, _ in refreshCounts() }
         .onChange(of: spec == nil) { _, closed in if closed { refreshCounts() } }
+        .navigationDestination(isPresented: $showLabels) {
+            LabelListView(labels: model.detected.labels) { l in
+                let ids = model.detected.labelIDs[l.id] ?? []
+                spec = DeckSpec.identifiers(title: l.name, media: media, ids: ids)
+            }
+        }
         .fullScreenCover(item: $spec) { s in
             ReviewView(spec: s)
         }
@@ -256,10 +284,12 @@ struct HomeView: View {
         guard model.hasFullAccess else { return }
         model.loadOldestYear()
         refreshCounts()
+        scan.startIfNeeded()
     }
 
     private func refreshCounts() {
         model.refreshCounts(media: media, month: month, year: year)
+        model.refreshDetected(media: media)
     }
 
     private func open(_ c: ReviewCategory) {
@@ -280,6 +310,8 @@ struct HomeView: View {
                 .pickerStyle(.segmented)
                 .controlSize(.large)
                 .labelsHidden()
+
+                ScanStatusCard(scan: scan)
 
                 sectionHeader("Review")
                 LazyVGrid(columns: columns, spacing: 14) {
@@ -311,9 +343,59 @@ struct HomeView: View {
                         }
                     }
                 }
+
+                sectionHeader("Detected")
+                detectedSection
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
+        }
+    }
+
+    // MARK: detected (on-device Vision scan)
+    private var visibleDetected: [DetectedKind] {
+        DetectedKind.allCases.filter { (model.detected.ids[$0]?.count ?? 0) > 0 }
+    }
+
+    private func detectedTint(_ k: DetectedKind) -> Color {
+        switch k {
+        case .people: return .pink
+        case .food: return .orange
+        case .pets: return .brown
+        case .documents: return .indigo
+        case .receipts: return .green
+        }
+    }
+
+    @ViewBuilder
+    private var detectedSection: some View {
+        let labels = model.detected.labels
+        if visibleDetected.isEmpty && labels.isEmpty {
+            Text(scan.phase == .done
+                 ? "Nothing detected for this filter."
+                 : "Results appear here as photos are scanned.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        } else {
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(visibleDetected, id: \.self) { k in
+                    Button {
+                        let ids = model.detected.ids[k] ?? []
+                        spec = DeckSpec.identifiers(title: k.title, media: media, ids: ids)
+                    } label: {
+                        HomeCardView(title: k.title, symbol: k.symbol, tint: detectedTint(k),
+                                     info: model.detected.info(k))
+                    }
+                    .buttonStyle(PressScaleStyle())
+                }
+                if !labels.isEmpty {
+                    Button { showLabels = true } label: {
+                        HomeCardView(title: "All labels", symbol: "tag.fill", tint: .purple,
+                                     info: CardInfo(count: labels.count, cover: model.detected.labelsCover),
+                                     countOverride: "\(labels.count) \(labels.count == 1 ? "label" : "labels")")
+                    }
+                    .buttonStyle(PressScaleStyle())
+                }
+            }
         }
     }
 
@@ -324,7 +406,7 @@ struct HomeView: View {
     private func smartTint(_ a: SmartAlbum) -> Color {
         switch a {
         case .favorites: return .pink
-        case .screenshots, .screenRecordings: return .indigo
+        case .screenshots: return .indigo
         case .selfies, .portrait: return .mint
         case .livePhotos, .animated: return .yellow
         case .slomo, .timelapse, .cinematic: return .brown
@@ -388,5 +470,83 @@ struct HomeView: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Scan status card
+private struct ScanStatusCard: View {
+    @ObservedObject var scan: ScanController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch scan.phase {
+            case .scanning, .paused:
+                Text(scan.phase == .scanning
+                     ? "Scanning photos on device\u{2026} \(scan.done.formatted()) / \(scan.total.formatted())"
+                     : "Scan paused \u{2014} \(scan.done.formatted()) / \(scan.total.formatted())")
+                    .font(.subheadline.weight(.medium))
+                ProgressView(value: Double(scan.done), total: Double(max(scan.total, 1)))
+                HStack {
+                    Text("Recognition runs on this iPhone only.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if scan.phase == .scanning {
+                        Button("Pause") { scan.pause() }.buttonStyle(.bordered)
+                    } else {
+                        Button("Resume") { scan.resume() }.buttonStyle(.borderedProminent)
+                    }
+                }
+            case .done:
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Scanned \(scan.total.formatted()) items").font(.subheadline.weight(.medium))
+                        if let d = scan.lastScan {
+                            Text("Last scan: \(d.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Rescan") { scan.rescan() }.buttonStyle(.bordered)
+                }
+            case .idle:
+                HStack {
+                    ProgressView()
+                    Text("Preparing scan\u{2026}").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+// MARK: - All labels
+struct LabelListView: View {
+    let labels: [LabelCount]
+    let onSelect: (LabelCount) -> Void
+    @State private var query = ""
+
+    private var filtered: [LabelCount] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty ? labels : labels.filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        List(filtered) { l in
+            Button { onSelect(l) } label: {
+                HStack {
+                    Text(l.name).foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(l.count)").foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+        }
+        .overlay {
+            if filtered.isEmpty { Text("No labels").foregroundStyle(.secondary) }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search labels")
+        .navigationTitle("All labels")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

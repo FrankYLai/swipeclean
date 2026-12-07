@@ -542,6 +542,7 @@ struct ReviewView: View {
             do {
                 _ = try await TrashService.trash(localIdentifiers: ids)
                 model.applyTrashed()
+                await ScanIndex.shared.remove(ids: ids)
             } catch {
                 errorText = error.localizedDescription
             }

@@ -21,7 +21,7 @@ enum MediaFilter: String, CaseIterable, Identifiable {
 // MARK: - Smart albums (Apple's built-in collections)
 enum SmartAlbum: String, CaseIterable, Hashable {
     case screenshots, selfies, livePhotos, portrait, panoramas, bursts, slomo, timelapse
-    case screenRecordings, favorites, longExposure, animated, raw, cinematic, spatial
+    case favorites, longExposure, animated, raw, cinematic, spatial
 
     var title: String {
         switch self {
@@ -33,7 +33,6 @@ enum SmartAlbum: String, CaseIterable, Hashable {
         case .bursts: return "Bursts"
         case .slomo: return "Slo-mo"
         case .timelapse: return "Time-lapse"
-        case .screenRecordings: return "Screen Recordings"
         case .favorites: return "Favorites"
         case .longExposure: return "Long Exposure"
         case .animated: return "Animated"
@@ -53,7 +52,6 @@ enum SmartAlbum: String, CaseIterable, Hashable {
         case .bursts: return "square.stack.3d.down.right"
         case .slomo: return "slowmo"
         case .timelapse: return "timelapse"
-        case .screenRecordings: return "record.circle"
         case .favorites: return "heart.fill"
         case .longExposure: return "light.max"
         case .animated: return "square.stack.3d.forward.dottedline"
@@ -63,13 +61,8 @@ enum SmartAlbum: String, CaseIterable, Hashable {
         }
     }
 
-    /// Albums without a public PHAssetCollectionSubtype are matched by an asset media-subtype predicate.
-    var mediaSubtype: PHAssetMediaSubtype? {
-        self == .screenRecordings ? PHAssetMediaSubtype(rawValue: 1 << 18) : nil  // video screen recording bit
-    }
-
     /// True when this album exists on this OS version.
-    var isAvailable: Bool { subtype != nil || mediaSubtype != nil }
+    var isAvailable: Bool { subtype != nil }
 
     /// nil when the subtype does not exist on this OS version.
     var subtype: PHAssetCollectionSubtype? {
@@ -86,7 +79,6 @@ enum SmartAlbum: String, CaseIterable, Hashable {
         case .longExposure: return .smartAlbumLongExposures
         case .animated: return .smartAlbumAnimated
         case .cinematic: return .smartAlbumCinematic
-        case .screenRecordings: return nil   // no public subtype; matched via mediaSubtypes instead
         case .raw:
             if #available(iOS 18.0, *) { return .smartAlbumRAW }
             return nil
@@ -239,10 +231,6 @@ enum Library {
         case .all:
             return PHAsset.fetchAssets(with: options(media: media))
         case .smart(let album):
-            if let ms = album.mediaSubtype {
-                let pred = NSPredicate(format: "(mediaSubtypes & %d) != 0", ms.rawValue)
-                return PHAsset.fetchAssets(with: options(media: media, extra: pred))
-            }
             if let sub = album.subtype,
                let coll = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: sub, options: nil).firstObject {
                 return PHAsset.fetchAssets(in: coll, options: options(media: media))
