@@ -3,84 +3,96 @@ import Photos
 import AVFoundation
 import UIKit
 
-// MARK: - Tunable constants
+// MARK: - Tunable constants (from the approved spike)
 private let tapMaxMovement: CGFloat = 10          // pt: total movement below this ...
 private let tapMaxDuration: TimeInterval = 0.25   // s: ... and duration below this = TAP (undo)
 private let swipeDistanceThreshold: CGFloat = 100 // pt: translation.width past this commits
 private let swipePredictedThreshold: CGFloat = 250 // pt: predictedEndTranslation.width past this commits
-private let labelFullOpacityDistance: CGFloat = 100 // pt of drag for fully opaque DELETE/KEEP label
-private let rotationDivisor: CGFloat = 20         // degrees = offset / divisor
+private let labelFullOpacityDistance: CGFloat = 100
+private let rotationDivisor: CGFloat = 20
 private let flyOffDistance: CGFloat = 900
 private let flyOffDuration: TimeInterval = 0.22
 private let prefetchCount = 2
 
 enum SwipeDecision { case delete, keep }
 
-struct SwipeRecord { let id: String; let decision: SwipeDecision }
+struct SwipeRecord { let id: String; let deckIndex: Int; let decision: SwipeDecision }
 
-// MARK: - Model (read-only; never deletes anything itself)
+// MARK: - Deck model (read-only; trashing is done only via TrashService)
 @MainActor
-final class SwipeDeckModel: ObservableObject {
-    @Published private(set) var items: [PHAsset] = []
+final class DeckModel: ObservableObject {
+    private let result: PHFetchResult<PHAsset>
+    /// Indices into `result`. Assets are fetched lazily from the result by index.
+    @Published private(set) var positions: [Int]
+    @Published private(set) var cursor = 0
     @Published private(set) var history: [SwipeRecord] = []
-    @Published var loaded = false
+    @Published private(set) var deleteCount = 0
+    @Published private(set) var keepCount = 0
 
     let imageManager = PHCachingImageManager()
 
-    var currentIndex: Int { history.count }
-    var current: PHAsset? { currentIndex < items.count ? items[currentIndex] : nil }
-    var markedIDs: Set<String> { Set(history.filter { $0.decision == .delete }.map { $0.id }) }
-    var deleteCount: Int { history.filter { $0.decision == .delete }.count }
-    var keepCount: Int { history.filter { $0.decision == .keep }.count }
+    init(spec: DeckSpec) {
+        let r = Library.fetch(for: spec)
+        result = r
+        if spec.category == .random {
+            positions = RandomHistory.shared.pick(from: r, media: spec.media)
+        } else {
+            positions = Array(0..<r.count)
+        }
+    }
 
-    func clearHistory() { history.removeAll() }
+    var total: Int { positions.count }
+    var current: PHAsset? { asset(at: cursor) }
+
+    func asset(at deckIndex: Int) -> PHAsset? {
+        guard deckIndex >= 0, deckIndex < positions.count else { return nil }
+        return result.object(at: positions[deckIndex])
+    }
+
+    var markedIDs: Set<String> {
+        Set(history.filter { $0.decision == .delete }.map { $0.id })
+    }
 
     func mark(_ d: SwipeDecision) {
         guard let c = current else { return }
-        history.append(SwipeRecord(id: c.localIdentifier, decision: d))
+        history.append(SwipeRecord(id: c.localIdentifier, deckIndex: cursor, decision: d))
+        cursor += 1
+        if d == .delete { deleteCount += 1 } else { keepCount += 1 }
     }
 
     @discardableResult
     func undo() -> Bool {
-        guard !history.isEmpty else { return false }
-        history.removeLast()
+        guard let last = history.popLast() else { return false }
+        cursor -= 1
+        if last.decision == .delete { deleteCount -= 1 } else { keepCount -= 1 }
         return true
     }
 
-    /// Loads ONLY app-generated test items: in album "SwipeClean-Test" AND in the recorded ID set.
-    func reload() async {
+    /// Call after the marked items were successfully moved to Recently Deleted.
+    func applyTrashed() {
+        let gone = Set(history.filter { $0.decision == .delete }.map { $0.deckIndex })
+        var kept: [Int] = []
+        kept.reserveCapacity(positions.count - gone.count)
+        for (i, p) in positions.enumerated() where !gone.contains(i) { kept.append(p) }
+        positions = kept
+        cursor -= gone.count
         history.removeAll()
-        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if status == .notDetermined {
-            status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        }
-        guard status == .authorized || status == .limited else {
-            items = []; loaded = true; return
-        }
-        let recorded = TestAssetFactory.recordedIDs()
-        let albumOpts = PHFetchOptions()
-        albumOpts.predicate = NSPredicate(format: "title = %@", TestAssetFactory.albumTitle)
-        let albums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: albumOpts)
-        guard !recorded.isEmpty, let album = albums.firstObject,
-              album.localizedTitle == TestAssetFactory.albumTitle else {
-            items = []; loaded = true; return
-        }
-        let opts = PHFetchOptions()
-        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let result = PHAsset.fetchAssets(in: album, options: opts)
-        var list: [PHAsset] = []
-        result.enumerateObjects { a, _, _ in
-            if recorded.contains(a.localIdentifier) { list.append(a) }
-        }
-        items = list
-        loaded = true
+        deleteCount = 0
+        keepCount = 0
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        deleteCount = 0
+        keepCount = 0
     }
 
     func prefetch(size: CGSize) {
-        let start = currentIndex + 1
-        guard start < items.count else { return }
-        let end = min(items.count, start + prefetchCount)
-        let next = Array(items[start..<end]).filter { $0.mediaType == .image }
+        var next: [PHAsset] = []
+        for i in (cursor + 1)..<(cursor + 1 + prefetchCount) {
+            if let a = asset(at: i), a.mediaType == .image { next.append(a) }
+        }
+        imageManager.stopCachingImagesForAllAssets()
         guard !next.isEmpty else { return }
         imageManager.startCachingImages(for: next, targetSize: size, contentMode: .aspectFit, options: Self.imageOptions())
     }
@@ -165,35 +177,41 @@ struct CardMediaView: View {
         } else {
             let target = CGSize(width: size.width * scale, height: size.height * scale)
             manager.requestImage(for: asset, targetSize: target, contentMode: .aspectFit,
-                                 options: SwipeDeckModel.imageOptions()) { img, _ in
+                                 options: DeckModel.imageOptions()) { img, _ in
                 if let img { DispatchQueue.main.async { image = img } }
             }
         }
     }
 }
 
-// MARK: - Main view
-struct SwipeTestView: View {
-    @StateObject private var model = SwipeDeckModel()
+// MARK: - Review screen
+struct ReviewView: View {
+    let spec: DeckSpec
+    @StateObject private var model: DeckModel
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dismiss) private var dismiss
 
     @State private var offset: CGFloat = 0
     @State private var dragStart: Date?
     @State private var maxMovement: CGFloat = 0
     @State private var animating = false
     @State private var showConfirm = false
+    @State private var showDiscard = false
     @State private var errorText: String?
     @State private var deleting = false
+
+    init(spec: DeckSpec) {
+        self.spec = spec
+        _model = StateObject(wrappedValue: DeckModel(spec: spec))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 ZStack {
                     Color.black
-                    if !model.loaded {
-                        ProgressView().tint(.white)
-                    } else if model.items.isEmpty {
-                        Text("Generate test items in the Trash test tab first.")
+                    if model.total == 0 {
+                        Text("Nothing to review.")
                             .foregroundColor(.white).multilineTextAlignment(.center).padding()
                     } else if let asset = model.current {
                         card(asset: asset, size: geo.size)
@@ -210,11 +228,6 @@ struct SwipeTestView: View {
             bottomBar
         }
         .background(Color.black.ignoresSafeArea())
-        .onAppear { Task { await model.reload() } }
-        .onDisappear {
-            model.clearHistory()
-            offset = 0
-        }
         .alert("Delete \(model.deleteCount) marked?", isPresented: $showConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { performDelete() }
@@ -222,6 +235,10 @@ struct SwipeTestView: View {
         .alert("Delete failed", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorText ?? "") }
+        .alert("Discard \(model.deleteCount) marks?", isPresented: $showDiscard) {
+            Button("Stay", role: .cancel) {}
+            Button("Discard", role: .destructive) { closeNow() }
+        }
     }
 
     // MARK: pieces
@@ -250,7 +267,7 @@ struct SwipeTestView: View {
         .offset(x: offset)
         .rotationEffect(.degrees(Double(offset / rotationDivisor)))
         .onAppear { model.prefetch(size: prefetchSize(size)) }
-        .onChange(of: model.currentIndex) { _ in model.prefetch(size: prefetchSize(size)) }
+        .onChange(of: model.cursor) { _, _ in model.prefetch(size: prefetchSize(size)) }
     }
 
     private func prefetchSize(_ s: CGSize) -> CGSize {
@@ -259,7 +276,7 @@ struct SwipeTestView: View {
 
     private var summaryCard: some View {
         VStack(spacing: 8) {
-            Text("Reviewed \(model.items.count)")
+            Text("Reviewed \(model.total)")
                 .font(.title.bold())
             Text("\(model.deleteCount) marked Delete, \(model.keepCount) Keep")
             Text("Tap to undo the last one").font(.footnote).foregroundColor(.gray)
@@ -270,9 +287,19 @@ struct SwipeTestView: View {
         .allowsHitTesting(false)
     }
 
+    private var dateText: String {
+        guard let d = model.current?.creationDate else { return "" }
+        return d.formatted(date: .abbreviated, time: .shortened)
+    }
+
     private var topOverlay: some View {
-        HStack {
-            Text("\(min(model.currentIndex + 1, model.items.count)) / \(model.items.count)")
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(min(model.cursor + 1, model.total)) / \(model.total)")
+                if !dateText.isEmpty {
+                    Text(dateText).font(.caption).foregroundColor(.white.opacity(0.8))
+                }
+            }
             Spacer()
             Text("Delete \(model.deleteCount)").foregroundColor(.red)
             Text("Keep \(model.keepCount)").foregroundColor(.green)
@@ -284,20 +311,39 @@ struct SwipeTestView: View {
     }
 
     private var bottomBar: some View {
-        Button {
-            showConfirm = true
-        } label: {
-            Text("Delete \(model.deleteCount) marked")
-                .frame(maxWidth: .infinity).padding(.vertical, 12)
+        HStack(spacing: 12) {
+            Button {
+                if model.deleteCount > 0 { showDiscard = true } else { closeNow() }
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.headline)
+                    .padding(.vertical, 12).padding(.horizontal, 8)
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+            .accessibilityLabel("Close")
+
+            Button {
+                showConfirm = true
+            } label: {
+                Text("Delete \(model.deleteCount) marked")
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .disabled(model.deleteCount == 0 || deleting)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.red)
-        .disabled(model.deleteCount == 0 || deleting)
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.black)
     }
 
-    // MARK: gesture
+    private func closeNow() {
+        model.clearHistory()
+        offset = 0
+        dismiss()
+    }
+
+    // MARK: gesture (identical logic to the approved spike)
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
@@ -344,13 +390,14 @@ struct SwipeTestView: View {
         }
     }
 
+    /// Only reachable after our own "Delete N marked?" alert; the system prompt follows.
     private func performDelete() {
         let ids = model.markedIDs
         deleting = true
         Task {
             do {
-                _ = try await TrashService.trashTestItems(markedIDs: ids)
-                await model.reload()   // clears history + marks, reloads deck
+                _ = try await TrashService.trash(localIdentifiers: ids)
+                model.applyTrashed()
             } catch {
                 errorText = error.localizedDescription
             }

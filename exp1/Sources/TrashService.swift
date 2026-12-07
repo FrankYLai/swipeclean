@@ -1,40 +1,22 @@
 import Photos
 
-/// The ONLY place that deletes anything. Takes no asset parameters from callers.
-/// Trashes only assets that are (b) inside the album titled "SwipeClean-Test" AND
-/// (c) in the set of identifiers recorded when the test factory created them.
-/// Deleted items go to Recently Deleted (recoverable).
+/// The only file allowed to remove anything from the library.
+/// Items go to Recently Deleted (recoverable); nothing is ever permanently erased here.
+/// Callers pass identifier strings only, never PHAsset objects.
 enum TrashService {
-    private static let albumTitle = "SwipeClean-Test"
-    private static let defaultsKey = "SwipeCleanTestAssetIDs"
+    /// Returns the number of assets moved to Recently Deleted.
+    /// Throws the PhotoKit error (e.g. the user tapped Don't Allow on the system prompt).
+    static func trash(localIdentifiers: Set<String>) async throws -> Int {
+        if localIdentifiers.isEmpty { return 0 }
 
-    /// Returns number of assets trashed. Throws the PhotoKit error (e.g. user tapped Don't Allow).
-    static func trashTestItems() async throws -> Int {
-        try await trashTestItems(markedIDs: Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []))
-    }
-
-    /// Trashes only markedIDs ∩ (assets in album "SwipeClean-Test") ∩ (recorded IDs).
-    static func trashTestItems(markedIDs: Set<String>) async throws -> Int {
-        if markedIDs.isEmpty { return 0 }
-        // (c) recorded IDs
-        let recorded = Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
-        if recorded.isEmpty { return 0 }
-
-        // (a) the album, by exact title
-        let albumOpts = PHFetchOptions()
-        albumOpts.predicate = NSPredicate(format: "title = %@", albumTitle)
-        let albums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: albumOpts)
-        guard let album = albums.firstObject, album.localizedTitle == albumTitle else { return 0 }
-
-        // (b) assets inside that album only, intersected with (c)
-        let inAlbum = PHAsset.fetchAssets(in: album, options: nil)
-        var toTrash: [PHAsset] = []
-        inAlbum.enumerateObjects { asset, _, _ in
-            if recorded.contains(asset.localIdentifier) && markedIDs.contains(asset.localIdentifier) { toTrash.append(asset) }
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: Array(localIdentifiers), options: nil)
+        var found: [PHAsset] = []
+        fetched.enumerateObjects { asset, _, _ in
+            if localIdentifiers.contains(asset.localIdentifier) { found.append(asset) }
         }
-        if toTrash.isEmpty { return 0 }
+        if found.isEmpty { return 0 }
 
-        let list = toTrash
+        let list = found
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.deleteAssets(list as NSArray)
         }
