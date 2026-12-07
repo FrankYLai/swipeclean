@@ -382,6 +382,11 @@ struct ReviewView: View {
         return d.formatted(date: .abbreviated, time: .shortened)
     }
 
+    private var captionText: String? {
+        guard let id = model.current?.localIdentifier else { return nil }
+        return spec.caption?(id)
+    }
+
     private var progressFraction: Double {
         model.total > 0 ? min(1, Double(model.cursor) / Double(model.total)) : 0
     }
@@ -416,6 +421,11 @@ struct ReviewView: View {
                 }
             }
             .frame(height: 4)
+            if let c = captionText {
+                Text(c)
+                    .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Text(dateText)
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,6 +553,7 @@ struct ReviewView: View {
                 _ = try await TrashService.trash(localIdentifiers: ids)
                 model.applyTrashed()
                 await ScanIndex.shared.remove(ids: ids)
+                await SimilarController.shared.remove(ids: ids)
             } catch {
                 errorText = error.localizedDescription
             }

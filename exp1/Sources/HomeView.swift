@@ -10,6 +10,7 @@ final class HomeModel: ObservableObject {
     @Published var loaded = false
     @Published var oldestYear: Int?
     @Published var detected = DetectedSnapshot.empty
+    @Published var detectedLoaded = false
     private var generation = 0
     private var detectedGeneration = 0
 
@@ -56,6 +57,7 @@ final class HomeModel: ObservableObject {
             await MainActor.run {
                 guard gen == self.detectedGeneration else { return }
                 self.detected = snap
+                self.detectedLoaded = true
             }
         }
     }
@@ -132,8 +134,10 @@ private struct HomeCardView: View {
     let info: CardInfo?   // nil = loading
     var placeholder = false
     var countOverride: String?
+    var loadingText: String?   // shown (unredacted, shimmering) while info == nil
 
     private var countText: String {
+        if info == nil, let loadingText { return loadingText }
         if let countOverride { return countOverride }
         guard let n = info?.count else { return "000 items" }
         return "\(n) \(n == 1 ? "item" : "items")"
@@ -170,7 +174,7 @@ private struct HomeCardView: View {
                     Text(countText)
                         .font(.caption.weight(.medium))
                         .opacity(0.85)
-                        .redacted(reason: info == nil ? .placeholder : [])
+                        .redacted(reason: info == nil && loadingText == nil ? .placeholder : [])
                         .modifier(ShimmerIf(active: info == nil))
                 }
                 .foregroundStyle(.white)
@@ -194,6 +198,7 @@ private struct ShimmerIf: ViewModifier {
 struct HomeView: View {
     @StateObject private var model = HomeModel()
     @ObservedObject private var scan = ScanController.shared
+    @ObservedObject private var similar = SimilarController.shared
     @State private var showLabels = false
     @AppStorage("mediaFilter") private var mediaRaw: String = MediaFilter.photos.rawValue
     @Environment(\.scenePhase) private var scenePhase
@@ -258,7 +263,11 @@ struct HomeView: View {
             if phase == .active { model.refreshStatus(); onAccessReady() }
             else if phase == .background { scan.suspendForBackground() }
         }
-        .onChange(of: scan.revision) { _, _ in model.refreshDetected(media: media) }
+        .onChange(of: scan.revision) { _, _ in
+            model.refreshDetected(media: media)
+            similar.schedule()
+        }
+        .onChange(of: scan.phase) { _, p in if p == .done { similar.schedule() } }
         .onChange(of: model.status) { _, _ in onAccessReady() }
         .onChange(of: mediaRaw) { _, _ in refreshCounts() }
         .onChange(of: month) { _, _ in refreshCounts() }
@@ -285,6 +294,7 @@ struct HomeView: View {
         model.loadOldestYear()
         refreshCounts()
         scan.startIfNeeded()
+        similar.schedule()
     }
 
     private func refreshCounts() {
@@ -367,10 +377,67 @@ struct HomeView: View {
         }
     }
 
+    private enum GroupCardState { case ready, loading, hidden }
+
+    private func groupState(_ groups: [[String]]) -> GroupCardState {
+        if media == .videos { return .hidden }
+        if !groups.isEmpty { return .ready }
+        if similar.busy || similar.computing || scan.phase == .scanning || scan.phase == .idle { return .loading }
+        return .hidden
+    }
+
+    private func openGroups(_ title: String, _ groups: [[String]]) {
+        var ids: [String] = []
+        var captions: [String: String] = [:]
+        for (g, members) in groups.enumerated() {
+            for (k, id) in members.enumerated() {
+                ids.append(id)
+                captions[id] = "Group \(g + 1) of \(groups.count) \u{00B7} \(k + 1) of \(members.count)"
+            }
+        }
+        var s = DeckSpec.identifiers(title: title, media: media, ids: ids)
+        s.caption = { captions[$0] }
+        spec = s
+    }
+
+    @ViewBuilder
+    private func groupCard(_ title: String, symbol: String, tint: Color,
+                           groups: [[String]], cover: PHAsset?) -> some View {
+        switch groupState(groups) {
+        case .ready:
+            let n = groups.reduce(0) { $0 + $1.count }
+            Button { openGroups(title, groups) } label: {
+                HomeCardView(title: title,
+                             subtitle: "\(groups.count) \(groups.count == 1 ? "group" : "groups")"
+                                + (similar.computing ? " \u{00B7} updating" : ""),
+                             symbol: symbol, tint: tint, info: CardInfo(count: n, cover: cover))
+            }
+            .buttonStyle(PressScaleStyle())
+        case .loading:
+            HomeCardView(title: title, symbol: symbol, tint: tint, info: nil,
+                         loadingText: similar.computing
+                            ? "Analyzing \(Int(similar.progress * 100))%"
+                            : "Waiting for scan")
+        case .hidden:
+            EmptyView()
+        }
+    }
+
+    private var anyGroupCard: Bool {
+        groupState(similar.similar) != .hidden || groupState(similar.duplicates) != .hidden
+    }
+
     @ViewBuilder
     private var detectedSection: some View {
         let labels = model.detected.labels
-        if visibleDetected.isEmpty && labels.isEmpty {
+        if !model.detectedLoaded {
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(0..<4, id: \.self) { _ in
+                    HomeCardView(title: "Detected", symbol: "sparkles", tint: .gray,
+                                 info: nil, placeholder: true)
+                }
+            }
+        } else if visibleDetected.isEmpty && labels.isEmpty && !anyGroupCard {
             Text(scan.phase == .done
                  ? "Nothing detected for this filter."
                  : "Results appear here as photos are scanned.")
@@ -387,6 +454,10 @@ struct HomeView: View {
                     }
                     .buttonStyle(PressScaleStyle())
                 }
+                groupCard("Similar", symbol: "square.on.square", tint: .cyan,
+                          groups: similar.similar, cover: similar.similarCover)
+                groupCard("Duplicates", symbol: "doc.on.doc.fill", tint: .red,
+                          groups: similar.duplicates, cover: similar.duplicateCover)
                 if !labels.isEmpty {
                     Button { showLabels = true } label: {
                         HomeCardView(title: "All labels", symbol: "tag.fill", tint: .purple,
@@ -497,16 +568,13 @@ private struct ScanStatusCard: View {
                     }
                 }
             case .done:
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Scanned \(scan.total.formatted()) items").font(.subheadline.weight(.medium))
-                        if let d = scan.lastScan {
-                            Text("Last scan: \(d.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                HStack(spacing: 6) {
+                    Text("Scanned \(scan.total.formatted()) items \u{00B7}")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Rescan") { scan.rescan() }
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.borderless)
                     Spacer()
-                    Button("Rescan") { scan.rescan() }.buttonStyle(.bordered)
                 }
             case .idle:
                 HStack {
@@ -515,9 +583,10 @@ private struct ScanStatusCard: View {
                 }
             }
         }
-        .padding(14)
+        .padding(scan.phase == .done ? 4 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(scan.phase == .done ? Color.clear : Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

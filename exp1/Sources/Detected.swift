@@ -1,4 +1,5 @@
 import Photos
+import Vision
 
 /// Detected categories derived from the on-device scan index.
 enum DetectedKind: String, CaseIterable, Hashable {
@@ -49,22 +50,43 @@ enum Detected {
     static let categoryLabelConfidence: Float = 0.35
     static let minFaces = 1
 
-    static let foodLabels = [
-        "food", "meal", "dessert", "fruit", "vegetable", "baked_goods", "drink", "beverage", "sushi", "pizza",
-        "salad", "soup", "cake", "bread", "coffee", "wine", "beer", "cocktail", "pasta", "burger", "sandwich",
-        "noodles", "ice_cream", "cheese", "meat", "seafood", "snack", "breakfast", "dinner", "lunch",
-        "candy", "chocolate", "cookie", "pastry", "steak", "rice", "egg", "tea", "juice"
+    /// Minimum confidence for a label to count toward Documents.
+    static let documentLabelConfidence: Float = 0.4
+
+    static let foodKeywords = [
+        "food", "meal", "dessert", "fruit", "vegetable", "baked", "bread", "cake", "drink", "beverage",
+        "sushi", "pizza", "burger", "sandwich", "salad", "pasta", "noodle", "soup", "meat", "seafood",
+        "cheese", "coffee", "wine", "beer", "cocktail", "breakfast", "snack", "candy", "chocolate",
+        "ice_cream", "cookie"
     ]
-    static let petLabels = [
-        "dog", "puppy", "cat", "kitten", "pet", "hamster", "rabbit", "guinea_pig", "parrot", "parakeet"
+    static let petKeywords = [
+        "dog", "cat", "puppy", "kitten", "pet", "animal", "bird", "rabbit", "hamster", "fish", "horse", "parrot"
     ]
+    static let documentKeywords = [
+        "document", "paper", "text", "receipt", "handwriting", "menu", "writing", "letter", "book", "page",
+        "newspaper", "magazine"
+    ]
+
+    /// Apple's real classifier taxonomy, read once at runtime (empty if unavailable).
+    static let taxonomy: [String] = (try? VNClassifyImageRequest().supportedIdentifiers()) ?? []
+
+    /// Taxonomy identifiers whose underscore-separated tokens match a keyword; falls back to the
+    /// keywords themselves when nothing matches (or the taxonomy is unavailable).
+    private static func labelSet(_ keywords: [String]) -> Set<String> {
+        let hits = taxonomy.filter { VisionScanner.labelMatches($0, keywords) }
+        return hits.isEmpty ? Set(keywords) : Set(hits)
+    }
+
+    static let foodLabels: Set<String> = labelSet(foodKeywords)
+    static let petLabels: Set<String> = labelSet(petKeywords)
+    static let documentLabels: Set<String> = labelSet(documentKeywords)
 
     static func humanName(_ id: String) -> String {
         id.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
-    private static func hasLabel(_ e: ScanEntry, _ keys: [String]) -> Bool {
-        e.labels.contains { $0.confidence >= categoryLabelConfidence && VisionScanner.labelMatches($0.id, keys) }
+    private static func hasLabel(_ e: ScanEntry, _ set: Set<String>, minConfidence: Float = categoryLabelConfidence) -> Bool {
+        e.labels.contains { $0.confidence >= minConfidence && set.contains($0.id) }
     }
 
     /// Walks the library newest-first (so ordering, media filter and existence come from PhotoKit) and
@@ -83,7 +105,7 @@ enum Detected {
             if e.faceCount >= minFaces { add(.people) }
             if hasLabel(e, foodLabels) { add(.food) }
             if hasLabel(e, petLabels) { add(.pets) }
-            if e.isDocument { add(.documents) }
+            if e.isDocument || hasLabel(e, documentLabels, minConfidence: documentLabelConfidence) { add(.documents) }
             if e.isReceipt { add(.receipts) }
             var any = false
             for l in e.labels where l.confidence >= listLabelConfidence {

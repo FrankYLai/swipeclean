@@ -164,6 +164,8 @@ struct DeckSpec: Identifiable {
     /// Random categories pick a unique random subset of the source.
     let shuffled: Bool
     let makeSource: () -> DeckSource
+    /// Optional per-item caption (by localIdentifier) shown in the Review overlay.
+    var caption: ((String) -> String?)? = nil
 
     /// For Vision-based categories: an ordered list of localIdentifiers.
     static func identifiers(title: String, media: MediaFilter, ids: [String]) -> DeckSpec {

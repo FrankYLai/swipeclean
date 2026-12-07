@@ -223,6 +223,18 @@ actor FeaturePrintStore {
         return try? h.read(upToCount: loc.len)
     }
 
+    /// Batch read with a single file handle (nil for ids without a print).
+    func datas(for ids: [String]) -> [Data?] {
+        flush(); ensureTable()
+        guard let h = try? FileHandle(forReadingFrom: url) else { return ids.map { _ in nil } }
+        defer { try? h.close() }
+        return ids.map { (id: String) -> Data? in
+            guard let loc = table[id] else { return nil }
+            try? h.seek(toOffset: UInt64(loc.off))
+            return try? h.read(upToCount: loc.len)
+        }
+    }
+
     func observation(for id: String) -> VNFeaturePrintObservation? {
         data(for: id).flatMap { Self.observation(from: $0) }
     }
