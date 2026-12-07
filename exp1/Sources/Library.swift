@@ -65,7 +65,7 @@ enum SmartAlbum: String, CaseIterable, Hashable {
 
     /// Albums without a public PHAssetCollectionSubtype are matched by an asset media-subtype predicate.
     var mediaSubtype: PHAssetMediaSubtype? {
-        self == .screenRecordings ? .videoScreenRecording : nil
+        self == .screenRecordings ? PHAssetMediaSubtype(rawValue: 1 << 18) : nil  // video screen recording bit
     }
 
     /// True when this album exists on this OS version.
