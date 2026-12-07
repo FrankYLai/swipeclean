@@ -4,7 +4,18 @@ import SwiftUI
 struct SwipeCleanApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
+        }
+    }
+}
+
+struct RootView: View {
+    var body: some View {
+        TabView {
+            ReadProbeView()
+                .tabItem { Label("Read", systemImage: "photo.on.rectangle") }
+            TrashTestView()
+                .tabItem { Label("Trash test", systemImage: "trash") }
         }
     }
 }

@@ -2,7 +2,7 @@ import SwiftUI
 import Photos
 import AVKit
 
-struct ContentView: View {
+struct ReadProbeView: View {
     @StateObject private var model = PhotoModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showFullScreen = false

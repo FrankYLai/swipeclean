@@ -15,15 +15,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Safety guard: until a dedicated trash service exists, no Swift code may
-      # touch PhotoKit change requests at all (the only allowed delete API later
-      # will be PHAssetChangeRequest.deleteAssets in one reviewed file).
-      - name: Safety guard - forbid PhotoKit write APIs
+      # Safety guard: PhotoKit write/delete APIs are confined to two reviewed files.
+      - name: Safety guard - confine PhotoKit write APIs
         run: |
-          if grep -rnE 'PHAssetChangeRequest|PHAssetCollectionChangeRequest|PHAssetCreationRequest|deleteAssets|performChanges' Sources; then
-            echo "::error::PhotoKit write/delete API found - not allowed in this experiment"
-            exit 1
+          fail=0
+          if grep -rnE 'PHAssetChangeRequest|PHAssetCollectionChangeRequest|PHAssetCreationRequest|deleteAssets|performChanges|deleteAssetCollections' Sources --include='*.swift' | grep -vE '^Sources/(TrashService|TestAssetFactory)\.swift:'; then
+            echo "::error::PhotoKit write API outside TrashService.swift/TestAssetFactory.swift"; fail=1
           fi
+          if grep -rn 'deleteAssets' Sources --include='*.swift' | grep -v '^Sources/TrashService\.swift:'; then
+            echo "::error::deleteAssets outside TrashService.swift"; fail=1
+          fi
+          if grep -rn 'deleteAssetCollections' Sources; then
+            echo "::error::deleteAssetCollections is forbidden"; fail=1
+          fi
+          if grep -nE 'creationRequest|PHAssetCreationRequest' Sources/TrashService.swift; then
+            echo "::error::creation APIs in TrashService.swift"; fail=1
+          fi
+          exit $fail
 
       - name: Generate Xcode project
         run: |
