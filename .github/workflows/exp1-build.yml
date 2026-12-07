@@ -1,0 +1,52 @@
+name: exp1-build
+
+on:
+  push:
+    paths: ["exp1/**", ".github/workflows/exp1-build.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: exp1
+    steps:
+      - uses: actions/checkout@v4
+
+      # Safety guard: until a dedicated trash service exists, no Swift code may
+      # touch PhotoKit change requests at all (the only allowed delete API later
+      # will be PHAssetChangeRequest.deleteAssets in one reviewed file).
+      - name: Safety guard - forbid PhotoKit write APIs
+        run: |
+          if grep -rnE 'PHAssetChangeRequest|PHAssetCollectionChangeRequest|PHAssetCreationRequest|deleteAssets|performChanges' Sources; then
+            echo "::error::PhotoKit write/delete API found - not allowed in this experiment"
+            exit 1
+          fi
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild -version
+          xcodebuild -project SwipeClean.xcodeproj -scheme SwipeClean \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SwipeClean.app Payload/
+          zip -qry SwipeClean-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwipeClean-unsigned-ipa
+          path: exp1/SwipeClean-unsigned.ipa
+          retention-days: 14

@@ -1,0 +1,24 @@
+name: SwipeClean
+options:
+  bundleIdPrefix: dev.swipeclean
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  SwipeClean:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: SwipeClean
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSPhotoLibraryUsageDescription: SwipeClean shows your photos so you can review them.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.swipeclean.app
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO

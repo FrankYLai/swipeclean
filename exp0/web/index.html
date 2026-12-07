@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Experiment 0a - Web page limits</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 16px; line-height: 1.4; }
+  pre { background: #f2f2f2; padding: 8px; overflow-x: auto; }
+  li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<h1>Experiment 0a</h1>
+<p>Pick some photos/videos. This page is read-only.</p>
+<input type="file" id="f" accept="image/*,video/*" multiple>
+<h2>Selected files</h2>
+<pre id="files">(none yet)</pre>
+
+<h2>API feature detection</h2>
+<pre id="detect"></pre>
+
+<h2>What this page can and cannot do</h2>
+<ul>
+  <li>CAN: receive temporary COPIES of the files you choose (name, size, type, contents).</li>
+  <li>CANNOT: get a Photos asset identifier - the original library item is not exposed.</li>
+  <li>CANNOT: delete, move, or send items to Recently Deleted. No web API exists for this.</li>
+  <li>CANNOT: browse the Photos library on its own; only items you pick are visible.</li>
+</ul>
+
+<script>
+const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n/1024).toFixed(1) + ' KB' : (n/1048576).toFixed(2) + ' MB';
+document.getElementById('f').addEventListener('change', e => {
+  const fs = Array.from(e.target.files);
+  document.getElementById('files').textContent = fs.length
+    ? fs.map(f => `${f.name} | ${fmt(f.size)} | ${f.type || '(unknown type)'}`).join('\n')
+    : '(none)';
+});
+const d = {
+  "'showOpenFilePicker' in window": 'showOpenFilePicker' in window,
+  "'showDirectoryPicker' in window": 'showDirectoryPicker' in window,
+  "navigator.storage?.getDirectory exists": typeof navigator.storage?.getDirectory === 'function',
+};
+document.getElementById('detect').textContent =
+  Object.entries(d).map(([k, v]) => `${k}: ${v}`).join('\n') +
+  '\n\nNo Photos-library API exists in any of these.';
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.expo/
+.claude/settings.local.json
+*.ipa
+exp1/build/
+exp1/*.xcodeproj/
