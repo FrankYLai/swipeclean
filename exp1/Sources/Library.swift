@@ -96,7 +96,7 @@ enum ReviewCategory: Hashable {
 
 // MARK: - Deck source abstraction
 /// Anything that can serve an ordered, indexable list of assets lazily.
-/// Implementations: FetchResultSource (PHFetchResult) and IdentifierListSource (ordered localIdentifiers).
+/// Implementation: FetchResultSource (PHFetchResult).
 protocol DeckSource: AnyObject {
     var count: Int { get }
     func asset(at index: Int) -> PHAsset?
@@ -114,49 +114,6 @@ final class FetchResultSource: DeckSource {
     func localIdentifier(at index: Int) -> String? { asset(at: index)?.localIdentifier }
 }
 
-/// Ordered list of localIdentifiers; PHAssets are fetched lazily in chunks.
-/// Identifiers that no longer exist yield nil, so callers should pass identifiers that are known to exist.
-final class IdentifierListSource: DeckSource {
-    private let ids: [String]
-    private let chunkSize: Int
-    private var loadedChunks = Set<Int>()
-    private var cache: [Int: PHAsset] = [:]
-
-    init(identifiers: [String], chunkSize: Int = 50) {
-        self.ids = identifiers
-        self.chunkSize = max(1, chunkSize)
-    }
-
-    var count: Int { ids.count }
-
-    func localIdentifier(at index: Int) -> String? {
-        guard index >= 0, index < ids.count else { return nil }
-        return ids[index]
-    }
-
-    func asset(at index: Int) -> PHAsset? {
-        guard index >= 0, index < ids.count else { return nil }
-        let chunk = index / chunkSize
-        if !loadedChunks.contains(chunk) { loadChunk(chunk) }
-        return cache[index]
-    }
-
-    private func loadChunk(_ chunk: Int) {
-        loadedChunks.insert(chunk)
-        let lo = chunk * chunkSize
-        let hi = min(ids.count, lo + chunkSize)
-        guard lo < hi else { return }
-        let slice = Array(ids[lo..<hi])
-        var byID: [String: PHAsset] = [:]
-        PHAsset.fetchAssets(withLocalIdentifiers: slice, options: nil).enumerateObjects { a, _, _ in
-            byID[a.localIdentifier] = a
-        }
-        for (offset, id) in slice.enumerated() {
-            if let a = byID[id] { cache[lo + offset] = a }
-        }
-    }
-}
-
 struct DeckSpec: Identifiable {
     let id = UUID()
     let title: String
@@ -164,14 +121,6 @@ struct DeckSpec: Identifiable {
     /// Random categories pick a unique random subset of the source.
     let shuffled: Bool
     let makeSource: () -> DeckSource
-    /// Optional per-item caption (by localIdentifier) shown in the Review overlay.
-    var caption: ((String) -> String?)? = nil
-
-    /// For Vision-based categories: an ordered list of localIdentifiers.
-    static func identifiers(title: String, media: MediaFilter, ids: [String]) -> DeckSpec {
-        DeckSpec(title: title, media: media, shuffled: false,
-                 makeSource: { IdentifierListSource(identifiers: ids) })
-    }
 }
 
 struct CardInfo {
